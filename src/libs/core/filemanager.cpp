@@ -7,6 +7,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QLoggingCategory>
 #include <QThread>
@@ -20,6 +21,21 @@ Q_LOGGING_CATEGORY(log, "zeal.core.filemanager")
 
 constexpr int RenameAttempts = 5;
 constexpr unsigned long RenameRetryDelayMs = 100;
+
+// Removes only the link if the path is one. QDir::removeRecursively() would delete the files behind it.
+bool removeDirectory(const QString &path)
+{
+    const QFileInfo fileInfo(path);
+    if (!fileInfo.isSymbolicLink() && !fileInfo.isJunction()) {
+        return QDir(path).removeRecursively();
+    }
+
+#ifdef Q_OS_WIN
+    return QDir().rmdir(path);
+#else
+    return QFile::remove(path);
+#endif
+}
 } // namespace
 
 FileManager::FileManager(QObject *parent)
@@ -66,7 +82,7 @@ bool FileManager::removeRecursively(const QString &path)
     qCDebug(log, "Renamed '%s' to '%s'.", qPrintable(path), qPrintable(deletePath));
 
     std::thread([deletePath]() {
-        if (!QDir(deletePath).removeRecursively()) {
+        if (!removeDirectory(deletePath)) {
             qCWarning(log, "Failed to remove '%s'.", qPrintable(deletePath));
             return;
         }
@@ -86,25 +102,10 @@ void FileManager::removePendingDeletions(const QString &path)
 
     std::thread([path]() {
         const QDir dir(path);
-        QString storagePrefix = dir.canonicalPath();
-        if (storagePrefix.isEmpty()) {
-            qCWarning(log, "Cannot resolve the storage path '%s'.", qPrintable(path));
-            return;
-        }
-
-        if (!storagePrefix.endsWith(QLatin1Char('/'))) {
-            storagePrefix += QLatin1Char('/');
-        }
-
         const QStringList names = dir.entryList({QStringLiteral("*.deleteme")}, QDir::Dirs | QDir::NoDotAndDotDot);
         for (const QString &name : names) {
             const QString deletePath = dir.filePath(name);
-            if (!QFileInfo(deletePath).canonicalFilePath().startsWith(storagePrefix)) {
-                qCWarning(log, "Refusing to remove '%s' outside the storage directory.", qPrintable(deletePath));
-                continue;
-            }
-
-            if (!QDir(deletePath).removeRecursively()) {
+            if (!removeDirectory(deletePath)) {
                 qCWarning(log, "Failed to remove '%s'.", qPrintable(deletePath));
                 continue;
             }
